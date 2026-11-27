@@ -317,7 +317,11 @@ describe('useModelControls', () => {
     setCurrentModel('old')
     setCurrentProvider('xai')
     const refusal = Object.assign(new Error('model_resolution_failed'), { data: { reason: 'model_resolution_failed' } })
-    const requestGateway = vi.fn(async () => { throw refusal })
+
+    const requestGateway = vi.fn(async () => {
+      throw refusal
+    })
+
     let controls!: Controls
 
     render(<Harness onReady={value => (controls = value)} requestGateway={requestGateway} />)
@@ -1037,9 +1041,11 @@ describe('useModelControls primary session paint (#142037)', () => {
     }
 
     const queryClient = new QueryClient()
+
     const requestGateway = vi.fn(async () => {
       throw new Error('model unavailable')
     })
+
     const { result } = renderHook(() => useModelControls({ queryClient, requestGateway }))
 
     await expect(result.current.selectModel({ model: 'unavailable', provider: 'wrong-route' })).resolves.toBe(false)
