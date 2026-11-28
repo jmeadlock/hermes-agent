@@ -301,7 +301,10 @@ export function useModelControls({
       // authoritative; the wire stamp belongs to the old route, so it is withdrawn until it
       // re-stamps. The focused-tile path has always done this; the primary path now matches it.
       const paintSessionState = (model: string, provider: string, wire: string) => {
-        if (!liveSessionId) {
+        // A live id can precede its first slice during a cold resume. The
+        // production delegate creates a default state for absent entries; doing
+        // that here would flip every primaryField away from its draft fallback.
+        if (!liveSessionId || (touchesPrimary && !$sessionStates.get()[liveSessionId])) {
           return
         }
 
@@ -339,8 +342,27 @@ export function useModelControls({
         }
 
         // The sticky draft and the active session can have different models.
-        // A refused switch restores each from its own snapshot.
-        const runtime = touchesPrimary ? snapshot.runtimeSelection : undefined
+        // A refused switch restores each from its own snapshot. If a receipt
+        // already replaced this pick's optimistic paint, that newer runtime
+        // state is authoritative; the ledger's pre-receipt snapshot is stale.
+        const currentRuntime = liveSessionId ? $sessionStates.get()[liveSessionId] : undefined
+
+        const optimisticPaintUnchanged =
+          currentRuntime?.model === selection.model &&
+          currentRuntime.provider === selection.provider &&
+          (currentRuntime.reasoningEffortWire ?? '') === ''
+
+        const runtime =
+          touchesPrimary && currentRuntime && !optimisticPaintUnchanged
+            ? {
+                model: currentRuntime.model,
+                provider: currentRuntime.provider,
+                reasoningEffortWire: currentRuntime.reasoningEffortWire ?? ''
+              }
+            : touchesPrimary
+              ? snapshot.runtimeSelection
+              : undefined
+
         paintSessionState(
           runtime?.model ?? snapshot.model,
           runtime?.provider ?? snapshot.provider,

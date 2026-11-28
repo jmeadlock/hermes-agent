@@ -1001,11 +1001,57 @@ describe('useModelControls primary session paint (#142037)', () => {
     setCurrentModel('old-model')
     setCurrentProvider('openai')
 
-    const painted: Record<string, unknown>[] = []
     tile.delegate = {
-      updateSession: (_id: string, update: (state: Record<string, unknown>) => Record<string, unknown>) => {
-        const state = (SessionStates.$sessionStates.get()[_id] ?? {}) as unknown as Record<string, unknown>
-        painted.push(update(state))
+      updateSession: (id: string, update: (state: Record<string, unknown>) => Record<string, unknown>) => {
+        const states = SessionStates.$sessionStates.get()
+        const before = states[id] as unknown as Record<string, unknown>
+        const next = update(before)
+
+        SessionStates.$sessionStates.set({ ...states, [id]: next } as never)
+
+        return next
+      }
+    }
+
+    let resolveGateway!: (value: never) => void
+
+    const requestGateway = vi.fn(
+      () =>
+        new Promise<never>(resolve => {
+          resolveGateway = resolve
+        })
+    )
+
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+
+    let selection!: Promise<boolean>
+    act(() => {
+      selection = result.current.selectModel({ model: 'new-model', provider: 'openai' })
+    })
+
+    // The pill must repaint optimistically, while the gateway request is pending.
+    expect(PRIMARY_SESSION_VIEW.$model.get()).toBe('new-model')
+
+    await act(async () => {
+      resolveGateway({} as never)
+      await expect(selection).resolves.toBe(true)
+    })
+  })
+
+  it('does not fabricate a primary session slice during a cold resume', async () => {
+    $activeSessionId.set('runtime-a')
+    setCurrentModel('draft-model')
+    setCurrentProvider('draft-route')
+
+    tile.delegate = {
+      updateSession: (id: string, update: (state: Record<string, unknown>) => Record<string, unknown>) => {
+        const states = SessionStates.$sessionStates.get()
+        const before = (states[id] ?? {}) as unknown as Record<string, unknown>
+        const next = update(before)
+
+        SessionStates.$sessionStates.set({ ...states, [id]: next } as never)
+
+        return next
       }
     }
 
@@ -1013,10 +1059,12 @@ describe('useModelControls primary session paint (#142037)', () => {
       useModelControls({ queryClient: new QueryClient(), requestGateway: vi.fn(async () => ({}) as never) })
     )
 
-    await act(() => result.current.selectModel({ model: 'new-model', provider: 'openai' }))
+    await expect(result.current.selectModel({ model: 'new-model', provider: 'new-route' })).resolves.toBe(true)
 
-    // The session state the pill reads must carry the new model, not the old one.
-    expect(painted.at(-1)).toMatchObject({ model: 'new-model' })
+    // With no runtime slice, the view must keep using the draft fallback. Creating
+    // a default slice here would blank every other primaryField during resume.
+    expect(SessionStates.$sessionStates.get()['runtime-a']).toBeUndefined()
+    expect(PRIMARY_SESSION_VIEW.$model.get()).toBe('new-model')
   })
 
   it('restores the live session model, not the sticky draft, when a primary switch fails (#150119)', async () => {
@@ -1064,5 +1112,80 @@ describe('useModelControls primary session paint (#142037)', () => {
     expect($currentModel.get()).toBe('draft-default')
     expect($currentProvider.get()).toBe('draft-route')
     expect($currentReasoningEffortWire.get()).toBe('low')
+  })
+
+  it('keeps the canonical receipt when a newer overlapping primary pick fails', async () => {
+    $activeSessionId.set('runtime-a')
+    setCurrentModel('draft-default')
+    setCurrentProvider('draft-route')
+    SessionStates.$sessionStates.set({
+      'runtime-a': { model: 'old-model', provider: 'old-route', reasoningEffortWire: 'low' }
+    } as never)
+
+    tile.delegate = {
+      updateSession: (id: string, update: (state: Record<string, unknown>) => Record<string, unknown>) => {
+        const states = SessionStates.$sessionStates.get()
+        const before = states[id] as unknown as Record<string, unknown>
+        const next = update(before)
+
+        SessionStates.$sessionStates.set({ ...states, [id]: next } as never)
+
+        return next
+      }
+    }
+
+    let resolveA!: (value: never) => void
+    let rejectB!: (reason: Error) => void
+
+    const requestGateway = vi.fn(
+      (_method: string, params?: Record<string, unknown>) =>
+        new Promise<never>((resolve, reject) => {
+          if (String(params?.value).startsWith('model-a')) {
+            resolveA = resolve
+          } else {
+            rejectB = reject
+          }
+        })
+    )
+
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+
+    let pickA!: Promise<boolean>
+    let pickB!: Promise<boolean>
+    act(() => {
+      pickA = result.current.selectModel({ model: 'model-a', provider: 'route-a' })
+      pickB = result.current.selectModel({ model: 'model-b', provider: 'route-b' })
+    })
+
+    await act(async () => {
+      resolveA({} as never)
+      await expect(pickA).resolves.toBe(true)
+    })
+
+    // The gateway's receipt canonicalizes A while B is still in flight.
+    act(() => {
+      const states = SessionStates.$sessionStates.get()
+
+      SessionStates.$sessionStates.set({
+        ...states,
+        'runtime-a': {
+          ...states['runtime-a'],
+          model: 'canonical-a',
+          provider: 'route-a',
+          reasoningEffortWire: 'max'
+        }
+      } as never)
+    })
+
+    await act(async () => {
+      rejectB(new Error('model unavailable'))
+      await expect(pickB).resolves.toBe(false)
+    })
+
+    expect(SessionStates.$sessionStates.get()['runtime-a']).toMatchObject({
+      model: 'canonical-a',
+      provider: 'route-a',
+      reasoningEffortWire: 'max'
+    })
   })
 })
