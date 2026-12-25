@@ -701,6 +701,24 @@ def test_distinct_cwds_groups_counts_and_orders(backend, scope_a, scope_b):
     assert store_b.sessions.distinct_session_cwds() == (SessionCwdUsage(cwd="/w/other-scope", sessions=1, last_active=other.started_at),)
 
 
+def test_distinct_cwds_exclude_sources(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(_new("sfc-src-cli", cwd="/w/shared"))
+    store.sessions.create(_new("sfc-src-oneshot-shared", source="oneshot", cwd="/w/shared"))
+    store.sessions.create(_new("sfc-src-oneshot", source="oneshot", cwd="/w/oneshot"))
+    store.sessions.create(_new("sfc-src-kanban", source="kanban", cwd="/w/kanban"))
+    store.sessions.create(_new("sfc-src-arch", source="oneshot", cwd="/w/archived"))
+    store.sessions.set_archived(SessionId("sfc-src-arch"), True)
+    # CONTRACT: no exclusion by default.
+    assert [u.cwd for u in store.sessions.distinct_session_cwds()] == ["/w/kanban", "/w/oneshot", "/w/shared"]
+    # CONTRACT: an excluded source drops its rows, not a cwd another source also used.
+    usage = store.sessions.distinct_session_cwds(exclude_sources=("oneshot", "kanban"))
+    assert [(u.cwd, u.sessions) for u in usage] == [("/w/shared", 1)]
+    # CONTRACT: exclusion composes with include_archived.
+    usage = store.sessions.distinct_session_cwds(include_archived=True, exclude_sources=("kanban",))
+    assert [u.cwd for u in usage] == ["/w/archived", "/w/oneshot", "/w/shared"]
+
+
 def test_backfill_repo_roots_fills_empty_only(backend, scope_a, scope_b):
     store_a = backend.open(scope_a)
     store_b = backend.open(scope_b)
